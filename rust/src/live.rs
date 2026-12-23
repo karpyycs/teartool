@@ -178,7 +178,7 @@ impl TearState {
             self.show_tweak(id, true);
         }
         self.bump_general_body();
-        self.play_sound(SoundCue::OptimizeComplete);
+        self.play_sound(SoundCue::Success);
         self.toast(format!("{0} of {0} optimizations on", OPTIMIZE_PRESET.len()));
     }
 
@@ -698,7 +698,7 @@ impl TearState {
                 if all_ok {
                     self.wave_started_at = Some(now);
                     self.wave_elapsed = Some(0.0);
-                    self.play_sound(SoundCue::OptimizeComplete);
+                    self.play_sound(SoundCue::Success);
                 }
                 match error {
                     _ if needs_admin => {

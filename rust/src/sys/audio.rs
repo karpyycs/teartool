@@ -19,7 +19,6 @@ const CLICK_2: &[u8] = include_bytes!("../../assets/sounds/click_002.wav");
 const CLICK_3: &[u8] = include_bytes!("../../assets/sounds/click_003.wav");
 const BONG_1: &[u8] = include_bytes!("../../assets/sounds/bong_001.wav");
 const BOX_SHINE: &[u8] = include_bytes!("../../assets/sounds/box_shine.mp3");
-const PUBLISHED: &[u8] = include_bytes!("../../assets/sounds/published.wav");
 
 impl SoundCue {
     /// File name (without extension) of a custom sound.
@@ -33,7 +32,6 @@ impl SoundCue {
             Self::TabSwitch => "tab_switch",
             Self::Success => "success",
             Self::Error => "error",
-            Self::OptimizeComplete => "optimize_complete",
         }
     }
 
@@ -47,7 +45,6 @@ impl SoundCue {
             Self::ButtonPress => CLICK_2,
             Self::TabSwitch => CLICK_3,
             Self::Success => BOX_SHINE,
-            Self::OptimizeComplete => PUBLISHED,
             Self::Error => BONG_1,
         }
     }
