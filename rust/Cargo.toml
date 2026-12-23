@@ -1,6 +1,6 @@
 [package]
 name = "tear"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 # Everything lives in the library so that the desktop exe and the web page run the same code.
@@ -32,6 +32,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 
 [target.'cfg(not(windows))'.dependencies]
 wasm-bindgen = "=0.2.130"
+
+# Writes the version Windows shows in the exe's properties.
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "7e324c068dafef497f3a605f2469c5ed9c367256", default-features = false, features = ["headless"] }

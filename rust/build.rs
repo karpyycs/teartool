@@ -1,4 +1,5 @@
-//! Embeds the bundled power plan and NVIDIA profile when they are present. Both are optional:
+//! Puts the version from Cargo.toml into the exe, and embeds the bundled power plan and NVIDIA
+//! profile when they are present. Both are optional:
 //! without them the app still builds and looks for user-supplied copies at runtime.
 
 fn main() {
@@ -14,5 +15,13 @@ fn main() {
         if windows && std::path::Path::new(file).is_file() {
             println!("cargo:rustc-cfg={cfg}");
         }
+    }
+    if windows {
+        winresource::WindowsResource::new()
+            .set("ProductName", "Tear")
+            .set("FileDescription", "Tear")
+            .set("OriginalFilename", "tear.exe")
+            .compile()
+            .expect("the version resource needs rc.exe from the Windows SDK");
     }
 }
