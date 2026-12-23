@@ -1,0 +1,65 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: 1.100.0
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          rustup toolchain install $env:RUST_VERSION --profile minimal --target wasm32-unknown-unknown
+          rustup default $env:RUST_VERSION
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: cargo test --locked
+      - run: cargo check --locked --lib --target wasm32-unknown-unknown
+      - run: cargo build --locked --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tear
+          path: rust/target/release/tear.exe
+          if-no-files-found: error
+
+  # Every push to main puts its exe on the release for the version in Cargo.toml. Raising that
+  # version starts a new release.
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: tear
+      - run: |
+          tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' rust/Cargo.toml | head -n 1)"
+          git tag -f "$tag"
+          git push -f origin "refs/tags/$tag"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" tear.exe --clobber
+          else
+            gh release create "$tag" tear.exe --verify-tag --latest --title "tear $tag" --notes ""
+          fi

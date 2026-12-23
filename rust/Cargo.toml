@@ -1,0 +1,67 @@
+[package]
+name = "tear"
+version = "0.1.0"
+edition = "2024"
+
+# Everything lives in the library so that the desktop exe and the web page run the same code.
+[lib]
+name = "tear_app"
+doctest = false
+
+[[bin]]
+name = "tear"
+path = "src/main.rs"
+test = false
+
+[features]
+hot = ["rune/hot"]
+
+[dependencies]
+# Only what Tear uses: Rune's defaults also link video, spell checking, SVG, GIF and developer tools.
+rune = { git = "https://github.com/anomalyco/rune", rev = "7e324c068dafef497f3a605f2469c5ed9c367256", default-features = false, features = ["accessibility", "cpu-boot", "embedded-sans", "png", "text-edit", "text-full"] }
+# Not used directly: this turns on the compiler for the shaders in shaders.rs, which Rune only
+# exposes through its default features.
+rune-render = { git = "https://github.com/anomalyco/rune", rev = "7e324c068dafef497f3a605f2469c5ed9c367256", default-features = false, features = ["wgsl-compiler"] }
+
+[target.'cfg(windows)'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "7e324c068dafef497f3a605f2469c5ed9c367256", default-features = false, features = ["icc", "jpeg", "json", "webp", "windows-system-material"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rodio = { version = "0.21", default-features = false, features = ["playback", "wav", "vorbis", "mp3"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_Networking_WinHttp", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_System_Power", "Win32_System_Services", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Restore", "Win32_System_Com", "Win32_System_Rpc", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_RemoteDesktop", "Win32_System_WindowsProgramming"] }
+
+[target.'cfg(not(windows))'.dependencies]
+wasm-bindgen = "=0.2.130"
+
+[dev-dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "7e324c068dafef497f3a605f2469c5ed9c367256", default-features = false, features = ["headless"] }
+
+# One small self-contained tear.exe. Rune's own release settings do not carry over to apps, so the
+# hot animation, layout and drawing crates are kept at full speed here, as Rune does.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+[profile.release.package]
+rune-motion = { opt-level = 3 }
+rune-paint = { opt-level = 3 }
+rune-layout = { opt-level = 3 }
+
+# The page in web/, built by `node web/build.mjs`.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+panic = "abort"
+
+[profile.web.package]
+rune-motion = { opt-level = "s" }
+rune-paint = { opt-level = "s" }
+rune-layout = { opt-level = "s" }
+
+[profile.rune-hot]
+inherits = "dev"
+debug = 0
+incremental = true
+

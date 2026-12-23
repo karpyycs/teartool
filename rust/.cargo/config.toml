@@ -1,0 +1,3 @@
+[target.x86_64-pc-windows-msvc]
+# The static C runtime lets tear.exe start on PCs without the Visual C++ redistributable.
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-args=/STACK:8388608"]

@@ -1,0 +1,5 @@
+{
+  "name": "Tear",
+  "description": "Web preview of the Tear desktop instance launcher ported from Rust and Rune.",
+  "requestFramePermissions": []
+}
