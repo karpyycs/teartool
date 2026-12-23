@@ -342,6 +342,23 @@ pub fn general_view(s: &TearState) -> El {
     content
 }
 
+/// Marks a card that only starts working after Windows restarts.
+fn restart_badge() -> El {
+    row()
+        .key("restart-badge")
+        .label("Needs a Windows restart")
+        .h(20.0)
+        .px(7.0)
+        .gap(4.0)
+        .center_y()
+        .shrink_by(0.0)
+        .radius(10.0)
+        .fill(theme::RESTART.alpha(0.10))
+        .border(1.0, theme::RESTART.alpha(0.20))
+        .child(icons::icon_el(icons::rotate_cw(theme::RESTART), 10.5))
+        .child(text("Restart").font(theme::FONT_MICRO).color(theme::RESTART))
+}
+
 fn tweak_card(s: &TearState, spec: &GeneralTweakSpec, enabled: bool) -> El {
     let mut card = tear_card(s, spec.id).h(168.0).justify_between();
 
@@ -371,9 +388,11 @@ fn tweak_card(s: &TearState, spec: &GeneralTweakSpec, enabled: bool) -> El {
                         .font(theme::FONT_CARD_TITLE)
                         .color(theme::TEXT_TITLE)
                         .truncate()
+                        .grow(1.0)
                         .shrink()
                         .min_w(0.0),
-                ),
+                )
+                .children(spec.needs_reboot.then(restart_badge)),
         )
         .child(crate::ui::inset_divider(0.0, 0.075));
 

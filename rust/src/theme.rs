@@ -156,5 +156,7 @@ pub const FONT_STATUS_BOLD: TextStyle = TextStyle::new(13.0, 700.0)
     .tracking(-0.2)
     .features("'tnum' 1");
 pub const FONT_CAPTION: TextStyle = TextStyle::new(11.5, 500.0).lh(14.0).features("'tnum' 1");
+/// "Needs a restart" on General cards.
+pub const RESTART: Color = Color { r: 0.9131, g: 0.5520, b: 0.1559, a: 1.0 };
 pub const FONT_MICRO: TextStyle = TextStyle::new(11.0, 400.0).lh(13.0).features("'tnum' 1");
 pub const FONT_UPPER_LABEL: TextStyle = TextStyle::new(11.0, 500.0).lh(12.0).tracking(0.45);
