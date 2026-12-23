@@ -925,19 +925,28 @@ fn disk_card(s: &TearState) -> El {
                         .w_full()
                         .center_y()
                         .justify_between()
-                        .gap(10.0)
+                        // The card grows to fit the longer text. Until it has, the text stays inside
+                        // its own space and fades out before the checkbox.
                         .child(
-                            text(if s.live.clean_shader_caches {
-                                "Games may stutter while shaders rebuild"
-                            } else {
-                                "Disk Drive Cleanup"
-                            })
-                            .key("disk-sub")
-                            .font(theme::FONT_BODY)
-                            .color(theme::TEXT_DIM)
-                            .shrink()
-                            .min_w(0.0)
-                            .truncate(),
+                            row()
+                                .key("disk-sub-clip")
+                                .shrink()
+                                .min_w(0.0)
+                                .pr(10.0)
+                                .clip_fade_x_edges(0.0, 10.0)
+                                .child(
+                                    text(if s.live.clean_shader_caches {
+                                        "Games may stutter while shaders rebuild"
+                                    } else {
+                                        "Disk Drive Cleanup"
+                                    })
+                                    .key("disk-sub")
+                                    .font(theme::FONT_BODY)
+                                    .color(theme::TEXT_DIM)
+                                    .shrink()
+                                    .min_w(0.0)
+                                    .truncate(),
+                                ),
                         )
                         .child(
                             row()
