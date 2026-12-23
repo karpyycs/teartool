@@ -4,7 +4,7 @@
 use crate::sys::backup::{BackupJournal, Hive, PowerIo, PowerKey, RegKey, RegOriginalValue, UserSettings};
 use crate::sys::power_win::{self, WinPower};
 use crate::sys::reg_win::{self, WinReg, key_exists, read_dword, read_string, read_value};
-use crate::sys::{live, nvidia_win, run_hidden};
+use crate::sys::{live, network_win, nvidia_win, query_hidden, run_hidden};
 
 use Hive::{Hkcu, Hklm};
 
@@ -53,6 +53,16 @@ const HVCI: &str = r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\Hype
 const DIRECTX: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
 const DIRECTX_VALUE: &str = "DirectXUserGlobalSettings";
 const SPEECH: &str = r"Software\Microsoft\Speech_OneCore\Settings\VoiceActivation\UserPreferenceForAllApps";
+
+const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+const SYSTEM_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\System";
+const KERNEL: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
+const GAMES_TASK: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games";
+const GAME_CONFIG: &str = r"System\GameConfigStore";
+const DESKTOP: &str = r"Control Panel\Desktop";
+const METRICS: &str = r"Control Panel\Desktop\WindowMetrics";
+const KEYBOARD: &str = r"Control Panel\Keyboard";
+const SERIALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize";
 
 /// Flat 1:1 pointer curves in 16.16 fixed point.
 const CURVE_X: &[u8] = &[
@@ -232,6 +242,104 @@ fn plan(id: &str) -> Plan {
             (Hklm, r"SOFTWARE\Microsoft\Windows\Dwm", "OverlayTestMode", D(5)),
         ]),
         "memory-integrity" => reg(&[(Hklm, HVCI, "Enabled", D(0))]),
+        // Windows 11 no longer reads the "GPU Priority" and "SFIO Priority" most guides add here.
+        "game-thread-priority" => reg(&[
+            (Hklm, GAMES_TASK, "Scheduling Category", S("High")),
+            (Hklm, GAMES_TASK, "Priority", D(6)),
+        ]),
+        "timer-requests" => reg(&[(Hklm, KERNEL, "GlobalTimerResolutionRequests", D(1))]),
+        "fullscreen-optimizations" => reg(&[
+            (Hkcu, GAME_CONFIG, "GameDVR_FSEBehaviorMode", D(2)),
+            (Hkcu, GAME_CONFIG, "GameDVR_HonorUserFSEBehaviorMode", D(1)),
+            (Hkcu, GAME_CONFIG, "GameDVR_DXGIHonorFSEWindowsCompatible", D(1)),
+            (Hkcu, GAME_CONFIG, "GameDVR_EFSEFeatureFlags", D(0)),
+        ]),
+        "background-mouse" => reg(&[
+            (Hkcu, MOUSE, "RawMouseThrottleEnabled", D(1)),
+            (Hkcu, MOUSE, "RawMouseThrottleForced", D(1)),
+            (Hkcu, MOUSE, "RawMouseThrottleDuration", D(20)),
+            (Hkcu, MOUSE, "RawMouseThrottleLeeway", D(0)),
+        ]),
+        "game-bar-controller" => reg(&[
+            (Hkcu, r"Software\Microsoft\GameBar", "UseNexusForGameBarEnabled", D(0)),
+            (Hkcu, r"Software\Microsoft\GameBar", "ShowStartupPanel", D(0)),
+        ]),
+        "power-throttling" => reg(&[(Hklm, r"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff", D(1))]),
+        // The size Microsoft suggests: a full Ethernet packet.
+        "udp-fast-send" => reg(&[(Hklm, r"SYSTEM\CurrentControlSet\Services\AFD\Parameters", "FastSendDatagramThreshold", D(1500))]),
+        "browser-background" => reg(&[
+            (Hklm, r"SOFTWARE\Policies\Microsoft\Edge", "StartupBoostEnabled", D(0)),
+            (Hklm, r"SOFTWARE\Policies\Microsoft\Edge", "BackgroundModeEnabled", D(0)),
+            (Hklm, r"SOFTWARE\Policies\Google\Chrome", "BackgroundModeEnabled", D(0)),
+            (Hklm, r"SOFTWARE\Policies\BraveSoftware\Brave", "BackgroundModeEnabled", D(0)),
+        ]),
+        "widgets" => reg(&[(Hklm, r"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", D(0))]),
+        "background-apps" => reg(&[
+            (Hklm, r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy", "LetAppsRunInBackground", D(2)),
+            (Hkcu, r"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", "GlobalUserDisabled", D(1)),
+        ]),
+        "startup-delay" => reg(&[
+            (Hkcu, SERIALIZE, "StartupDelayInMSec", D(0)),
+            (Hkcu, SERIALIZE, "WaitForIdleState", D(0)),
+        ]),
+        "offline-maps" => Plan {
+            reg: &[(Hklm, r"SYSTEM\Maps", "AutoUpdateEnabled", D(0))],
+            tasks: &[r"\Microsoft\Windows\Maps\MapsUpdateTask", r"\Microsoft\Windows\Maps\MapsToastTask"],
+        },
+        "error-reporting" => Plan {
+            reg: &[(Hklm, r"SOFTWARE\Microsoft\Windows\Windows Error Reporting", "Disabled", D(1))],
+            tasks: &[r"\Microsoft\Windows\Windows Error Reporting\QueueReporting"],
+        },
+        // 18 hours is the longest span Windows accepts.
+        "update-restarts" => reg(&[
+            (Hklm, WINDOWS_UPDATE, "SetActiveHours", D(1)),
+            (Hklm, WINDOWS_UPDATE, "ActiveHoursStart", D(8)),
+            (Hklm, WINDOWS_UPDATE, "ActiveHoursEnd", D(2)),
+        ]),
+        // "Managed by the user, off", exactly what `fsutil behavior set disablelastaccess 1` stores.
+        "last-access" => reg(&[(Hklm, FILESYSTEM, "NtfsDisableLastAccessUpdate", D(0x8000_0001))]),
+        "advertising-id" => reg(&[
+            (Hkcu, r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", D(0)),
+            (Hklm, r"SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo", "DisabledByGroupPolicy", D(1)),
+        ]),
+        "activity-history" => reg(&[
+            (Hklm, SYSTEM_POLICY, "PublishUserActivities", D(0)),
+            (Hklm, SYSTEM_POLICY, "UploadUserActivities", D(0)),
+            (Hklm, SYSTEM_POLICY, "EnableActivityFeed", D(0)),
+        ]),
+        "tailored-experiences" => reg(&[
+            (Hkcu, r"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", D(0)),
+            (Hkcu, r"Software\Policies\Microsoft\Windows\CloudContent", "DisableTailoredExperiencesWithDiagnosticData", D(1)),
+        ]),
+        "typing-data" => reg(&[
+            (Hkcu, r"Software\Microsoft\Input\TIPC", "Enabled", D(0)),
+            (Hkcu, r"Software\Microsoft\InputPersonalization\TrainedDataStore", "HarvestContacts", D(0)),
+            (Hkcu, r"Software\Microsoft\Personalization\Settings", "AcceptedPrivacyPolicy", D(0)),
+        ]),
+        "online-speech" => reg(&[(Hkcu, r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", D(0))]),
+        "location" => reg(&[(Hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location", "Value", S("Deny"))]),
+        "remote-assistance" => reg(&[(Hklm, r"SYSTEM\CurrentControlSet\Control\Remote Assistance", "fAllowToGetHelp", D(0))]),
+        "wpbt" => reg(&[(Hklm, r"SYSTEM\CurrentControlSet\Control\Session Manager", "DisableWpbtExecution", D(1))]),
+        "start-menu-ads" => reg(&[
+            (Hkcu, EXPLORER, "Start_IrisRecommendations", D(0)),
+            (Hkcu, EXPLORER, "Start_AccountNotifications", D(0)),
+            (Hkcu, EXPLORER, "ShowSyncProviderNotifications", D(0)),
+        ]),
+        "menu-delay" => reg(&[(Hkcu, DESKTOP, "MenuShowDelay", S("50"))]),
+        "window-animations" => reg(&[
+            (Hkcu, METRICS, "MinAnimate", S("0")),
+            (Hkcu, EXPLORER, "TaskbarAnimations", D(0)),
+        ]),
+        "transparency" => reg(&[(Hkcu, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", D(0))]),
+        "key-repeat" => reg(&[
+            (Hkcu, KEYBOARD, "KeyboardDelay", S("0")),
+            (Hkcu, KEYBOARD, "KeyboardSpeed", S("31")),
+        ]),
+        "taskbar-end-task" => reg(&[(Hkcu, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings", "TaskbarEndTask", D(1))]),
+        // An empty default value hides the Windows 11 menu from Explorer.
+        "classic-context-menu" => reg(&[(Hkcu, r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32", "", S(""))]),
+        "file-extensions" => reg(&[(Hkcu, EXPLORER, "HideFileExt", D(0))]),
+        "long-paths" => reg(&[(Hklm, FILESYSTEM, "LongPathsEnabled", D(1))]),
         _ => Plan::default(),
     }
 }
@@ -242,10 +350,14 @@ fn power_value(id: &str) -> Option<(u128, u128, u32)> {
         "usb-power-saving" => Some((power_win::SUB_USB, power_win::USB_SELECTIVE_SUSPEND, 0)),
         "pcie-aspm" => Some((power_win::SUB_PCIEXPRESS, power_win::LINK_STATE, 0)),
         "core-parking" => Some((power_win::SUB_PROCESSOR, power_win::MIN_UNPARKED_CORES, 100)),
+        "cpu-energy" => Some((power_win::SUB_PROCESSOR, power_win::ENERGY_PREFERENCE, 0)),
+        "disk-sleep" => Some((power_win::SUB_DISK, power_win::DISK_IDLE, 0)),
+        "usb3-link-power" => Some((power_win::SUB_USB, power_win::USB3_LINK_POWER, 0)),
         _ => None,
     }
 }
-const POWER_VALUE_TWEAKS: [&str; 3] = ["usb-power-saving", "pcie-aspm", "core-parking"];
+const POWER_VALUE_TWEAKS: [&str; 6] =
+    ["usb-power-saving", "pcie-aspm", "core-parking", "cpu-energy", "disk-sleep", "usb3-link-power"];
 
 const AUTOLOGGERS: [&str; 2] = ["AutoLogger-Diagtrack-Listener", "CloudExperienceHostOobe"];
 
@@ -391,13 +503,39 @@ pub fn apply_ecoqos(targets: &[String], on: bool) {
     }
 }
 
-// ---------------------------------------------------------------------------- Pointer settings
+// ---------------------------------------------------------------------------- Session settings
 
-/// Makes the running session pick up the pointer settings now in the registry.
+/// Makes the running session pick up the pointer, keyboard, menu and animation settings now in
+/// the registry. The fallbacks are what Windows ships with.
 pub fn refresh_session_settings() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_SETMOUSE, SPI_SETMOUSESPEED, SystemParametersInfoW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
     if !live() {
         return;
+    }
+    let number = |key: &str, name: &str, default: u32| {
+        read_string(Hkcu, key, name).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(default)
+    };
+    let mut animation = ANIMATIONINFO {
+        cbSize: std::mem::size_of::<ANIMATIONINFO>() as u32,
+        iMinAnimate: number(METRICS, "MinAnimate", 1) as i32,
+    };
+    // SAFETY: the first three take their value in the second argument; SPI_SETANIMATION reads the
+    // struct, whose size is set. No update flags: the registry already holds these values.
+    unsafe {
+        SystemParametersInfoW(SPI_SETMENUSHOWDELAY, number(DESKTOP, "MenuShowDelay", 400), std::ptr::null_mut(), 0);
+        SystemParametersInfoW(SPI_SETKEYBOARDDELAY, number(KEYBOARD, "KeyboardDelay", 1).min(3), std::ptr::null_mut(), 0);
+        SystemParametersInfoW(SPI_SETKEYBOARDSPEED, number(KEYBOARD, "KeyboardSpeed", 31).min(31), std::ptr::null_mut(), 0);
+        SystemParametersInfoW(SPI_SETANIMATION, animation.cbSize, (&raw mut animation).cast(), 0);
+    }
+    // The taskbar and Explorer windows re-read their own settings when told which kind changed.
+    for area in ["TraySettings", "ImmersiveColorSet"] {
+        let area = crate::sys::wide(area);
+        // SAFETY: the string outlives the call, which waits at most this long for a stuck window.
+        unsafe {
+            SendMessageTimeoutW(
+                HWND_BROADCAST, WM_SETTINGCHANGE, 0, area.as_ptr() as isize, SMTO_ABORTIFHUNG, 100, std::ptr::null_mut(),
+            );
+        }
     }
     let read = |name: &str| read_string(Hkcu, MOUSE, name).and_then(|v| v.trim().parse::<i32>().ok());
     let mut accel = [
@@ -437,6 +575,54 @@ pub fn revert_hibernation(journal: &mut BackupJournal) -> Result<usize, String> 
         run_hidden("powercfg.exe", &["/hibernate", "on"])?;
     }
     journal.hibernation_was_on = None;
+    journal.save()?;
+    Ok(1)
+}
+
+// ---------------------------------------------------------------------------- Dynamic tick
+
+/// What the boot entry says about `disabledynamictick`: "yes", "no", or "absent". `None` when it
+/// cannot be read, which includes running without administrator rights.
+fn dynamic_tick_setting() -> Option<String> {
+    let out = query_hidden("bcdedit.exe", &["/enum", "{current}"]).ok()?;
+    out.status.success().then(|| parse_dynamic_tick(&String::from_utf8_lossy(&out.stdout)).to_string())
+}
+
+/// The setting's name is never translated, but Yes and No are. Every "no" Windows ships starts
+/// with an N, or with its Cyrillic counterpart.
+fn parse_dynamic_tick(listing: &str) -> &'static str {
+    let line = listing.lines().map(str::trim).find(|l| l.to_lowercase().starts_with("disabledynamictick"));
+    match line.and_then(|l| l.split_whitespace().nth(1)) {
+        None => "absent",
+        Some(v) if v.to_lowercase().starts_with(['n', 'н']) => "no",
+        Some(_) => "yes",
+    }
+}
+
+fn disable_dynamic_tick(journal: &mut BackupJournal) -> Result<(), String> {
+    let current = dynamic_tick_setting();
+    if current.is_none() && live() {
+        return Err("The boot settings could not be read".into());
+    }
+    let current = current.unwrap_or_else(|| "absent".into());
+    if journal.dynamic_tick_original.is_none() {
+        journal.dynamic_tick_original = Some(current.clone());
+        journal.save()?;
+    }
+    if current == "yes" { Ok(()) } else { run_hidden("bcdedit.exe", &["/set", "{current}", "disabledynamictick", "yes"]) }
+}
+
+pub fn revert_dynamic_tick(journal: &mut BackupJournal) -> Result<usize, String> {
+    let Some(original) = journal.dynamic_tick_original.clone() else { return Ok(0) };
+    if original == "absent" {
+        // Deleting a value that is already gone is an error, so look first.
+        if dynamic_tick_setting().is_none_or(|now| now != "absent") {
+            run_hidden("bcdedit.exe", &["/deletevalue", "{current}", "disabledynamictick"])?;
+        }
+    } else {
+        run_hidden("bcdedit.exe", &["/set", "{current}", "disabledynamictick", &original])?;
+    }
+    journal.dynamic_tick_original = None;
     journal.save()?;
     Ok(1)
 }
@@ -504,6 +690,10 @@ pub fn apply_general_tweak(
         }
         ("msi-mode", true) => return apply_msi(journal),
         ("msi-mode", false) => return revert_msi(journal).map(|_| ()),
+        ("dynamic-tick", true) => return disable_dynamic_tick(journal),
+        ("dynamic-tick", false) => return revert_dynamic_tick(journal).map(|_| ()),
+        ("tcp-ack", _) => return network_win::set_instant_ack(enable, journal),
+        ("nic-interrupts", _) => return network_win::set_interrupt_moderation_off(enable, journal),
         ("process-count", _) => {
             let key = RegKey::new(Hklm, SPLIT_KEY, SPLIT_VALUE);
             if !enable {
@@ -566,7 +756,8 @@ pub fn apply_general_tweak(
         }
     }
     match id {
-        "raw-mouse-input" => refresh_session_settings(),
+        "raw-mouse-input" | "menu-delay" | "key-repeat" | "window-animations" | "transparency" | "file-extensions"
+        | "taskbar-end-task" => refresh_session_settings(),
         "ssd-trim" => set_trim(read_dword(Hklm, FILESYSTEM, "NtfsDisableDeleteNotify").unwrap_or(0))?,
         _ => {}
     }
@@ -578,8 +769,10 @@ pub fn apply_general_tweak(
 fn deciding_values(id: &str) -> usize {
     match id {
         "cloud-sync" | "feedback-tasks" | "media-tracking" | "local-search-box" | "cloud-search"
-        | "windows-telemetry" | "usage-insights" | "voice-activation" | "windows-updates" | "disable-mpo" => 1,
-        "game-dvr" => 2,
+        | "windows-telemetry" | "usage-insights" | "voice-activation" | "windows-updates" | "disable-mpo"
+        | "game-thread-priority" | "fullscreen-optimizations" | "background-apps" | "startup-delay" | "advertising-id"
+        | "tailored-experiences" | "typing-data" | "start-menu-ads" | "window-animations" => 1,
+        "game-dvr" | "background-mouse" | "browser-background" | "activity-history" => 2,
         "raw-mouse-input" | "silent-app-installs" => 3,
         _ => usize::MAX,
     }
@@ -603,6 +796,9 @@ fn has_effect(name: &str, wanted: &RegOriginalValue, found: &RegOriginalValue) -
         "Flags" => have & 0b101 == 0,
         // Short time slices with the strongest foreground boost, whether fixed or variable.
         "Win32PrioritySeparation" => have & 0b11_0011 == want & 0b11_0011,
+        // Bit 0 turns the timestamps off; the others say who decided.
+        "NtfsDisableLastAccessUpdate" => have & 1 == 1,
+        "MenuShowDelay" => have <= want,
         _ => have == want,
     }
 }
@@ -620,6 +816,9 @@ pub fn detect_general_tweak_state(id: &str, settings: &UserSettings) -> bool {
         "power-plan" => return power_win::is_power_plan_active(),
         "nvidia-profile" => return nvidia_win::detect_nvidia_profile_applied(),
         "background-ecoqos" => return settings.ecoqos_enabled,
+        "dynamic-tick" => return dynamic_tick_setting().as_deref() == Some("yes"),
+        "tcp-ack" => return network_win::instant_ack_on(),
+        "nic-interrupts" => return network_win::interrupt_moderation().as_deref() == Some("0"),
         "windowed-optimizations" => return windowed_optimizations_on(),
         "msi-mode" => {
             let devices = msi_devices();
@@ -676,6 +875,9 @@ pub fn changed_by_tear(id: &str, journal: &BackupJournal) -> bool {
         "nvidia-profile" => return journal.nvidia_backup_path.is_some(),
         "background-ecoqos" => return true,
         "msi-mode" => return !journal.msi_originals.is_empty(),
+        "dynamic-tick" => return journal.dynamic_tick_original.is_some(),
+        "tcp-ack" => return network_win::instant_ack_changed(journal),
+        "nic-interrupts" => return network_win::interrupt_moderation_changed(journal),
         "process-count" => return has(Hklm, SPLIT_KEY, SPLIT_VALUE),
         "windowed-optimizations" => return has(Hkcu, DIRECTX, DIRECTX_VALUE),
         "etw-autologgers" => {
@@ -704,6 +906,9 @@ pub fn blocked_tweaks() -> Vec<(&'static str, &'static str)> {
     if is_dual_ccd_x3d(&cpu, threads, key_exists(Hklm, r"SYSTEM\CurrentControlSet\Services\amd3dvcache")) {
         out.push(("core-parking", "Off on this CPU: AMD parks the cores without V-Cache during games on purpose."));
     }
+    if network_win::active_adapter().is_some() && network_win::interrupt_moderation().is_none() {
+        out.push(("nic-interrupts", "This network adapter's driver does not offer this setting."));
+    }
     if winsat_missing() {
         out.push(("winsat-benchmark", "This Windows version no longer has this benchmark, so there is nothing to turn off."));
     }
@@ -720,6 +925,17 @@ pub fn blocked_tweaks() -> Vec<(&'static str, &'static str)> {
         }
     }
     out
+}
+
+/// Whether this PC has a battery.
+pub fn is_laptop() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    // SAFETY: a plain integer struct that the call fills in.
+    unsafe {
+        let mut status: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        // 128 means there is no battery, 255 that Windows does not know.
+        GetSystemPowerStatus(&mut status) != 0 && status.BatteryFlag != 255 && status.BatteryFlag & 128 == 0
+    }
 }
 
 fn is_dual_ccd_x3d(cpu: &str, threads: usize, vcache_driver: bool) -> bool {
@@ -750,12 +966,13 @@ mod tests {
 
     #[test]
     fn every_general_card_is_wired_and_safe() {
-        const SPECIAL: [&str; 7] = [
+        const SPECIAL: [&str; 10] = [
             "power-plan", "nvidia-profile", "process-count", "windowed-optimizations",
-            "etw-autologgers", "background-ecoqos", "msi-mode",
+            "etw-autologgers", "background-ecoqos", "msi-mode", "dynamic-tick", "tcp-ack", "nic-interrupts",
         ];
-        assert_eq!(GENERAL_TWEAKS.len(), 41);
-        for t in GENERAL_TWEAKS {
+        assert_eq!(GENERAL_TWEAKS.len(), 79);
+        for (i, t) in GENERAL_TWEAKS.iter().enumerate() {
+            assert!(GENERAL_TWEAKS[..i].iter().all(|o| o.id != t.id && o.title != t.title), "{} is there twice", t.id);
             let p = plan(t.id);
             assert!(
                 SPECIAL.contains(&t.id) || power_value(t.id).is_some() || !p.reg.is_empty() || !p.tasks.is_empty(),
@@ -766,6 +983,36 @@ mod tests {
                 assert_ne!(*name, "DisableAntiSpyware");
             }
         }
+    }
+
+    /// One click must not do anything a card warns about, or lower the PC's security.
+    #[test]
+    fn optimize_only_turns_on_cards_without_a_catch() {
+        use crate::sys::messages::{OPTIMIZE_PRESET, OPTIMIZE_SERVICES, optimize_preset};
+        for (i, id) in OPTIMIZE_PRESET.iter().enumerate() {
+            let card = GENERAL_TWEAKS.iter().find(|t| t.id == *id).unwrap_or_else(|| panic!("{id} is not a card"));
+            assert!(card.warning.is_none(), "{id} has a warning");
+            assert!(!OPTIMIZE_PRESET[..i].contains(id), "{id} is there twice");
+        }
+        for id in ["windows-updates", "defender-reporting", "security-alerts", "memory-integrity", "nvidia-profile"] {
+            assert!(!OPTIMIZE_PRESET.contains(&id), "{id}");
+        }
+        assert_eq!(optimize_preset(false).next(), Some("power-plan"), "later power settings belong to this plan");
+        assert_eq!(optimize_preset(false).count(), OPTIMIZE_PRESET.len());
+        assert_eq!(optimize_preset(true).count(), OPTIMIZE_PRESET.len() - 3);
+        for id in OPTIMIZE_SERVICES {
+            assert!(crate::sys::services_win::units().any(|u| u.id == id), "{id}");
+            assert!(crate::data::services::service_warning(id).is_none(), "{id}");
+        }
+    }
+
+    #[test]
+    fn dynamic_tick_is_read_in_any_language() {
+        let entry = |v: &str| format!("Windows Boot Loader\r\nidentifier {{current}}\r\ndisabledynamictick      {v}\r\nnx OptIn");
+        for (value, want) in [("Yes", "yes"), ("Ja", "yes"), ("Oui", "yes"), ("No", "no"), ("Nein", "no"), ("Нет", "no")] {
+            assert_eq!(parse_dynamic_tick(&entry(value)), want, "{value}");
+        }
+        assert_eq!(parse_dynamic_tick("identifier {current}\r\nnx OptIn"), "absent");
     }
 
     #[test]
@@ -784,6 +1031,12 @@ mod tests {
         for on in ["510", "62", "126", "511"] {
             assert!(!has_effect("Flags", &text("506"), &text(on)));
         }
+        // Off by the user or by Windows itself, but not either kind of on.
+        for (stored, off) in [(0x8000_0001, true), (0x8000_0003, true), (1, true), (0x8000_0002, false), (0, false)] {
+            assert_eq!(has_effect("NtfsDisableLastAccessUpdate", &Dword(0x8000_0001), &Dword(stored)), off);
+        }
+        assert!(has_effect("MenuShowDelay", &text("50"), &text("0")));
+        assert!(!has_effect("MenuShowDelay", &text("50"), &text("400")));
         // 0x2A is the common alternative to 0x26; 2 is the Windows default and 0x18 favors services.
         assert!(has_effect("Win32PrioritySeparation", &Dword(0x26), &Dword(0x2A)));
         for other in [2, 0x18, 0x28] {

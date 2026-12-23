@@ -1368,7 +1368,8 @@ mod tests {
 
     #[test]
     fn optimize_button_stays_optimized_until_tweak_reverted() {
-        use crate::sys::engine::{Engine, Event, GeneralState, Job, OPTIMIZE_PRESET};
+        use crate::sys::engine::{Engine, Event, GeneralState, Job};
+        use crate::sys::messages::OPTIMIZE_PRESET;
         let (engine, jobs, events) = Engine::detached();
         let mut s = TearState { now: 1.0, ..TearState::default() };
         s.live.engine = Some(engine);
@@ -1383,13 +1384,13 @@ mod tests {
         let label = |s: &TearState| s.button_morphs["optimize-btn"].shown_label.clone();
         let tweak = |id, on| Event::Tweak { id, on, already_set: false, error: None };
         let done = |applied, needs_admin, error: Option<&str>| {
-            Event::OptimizeDone { applied, wanted: 8, needs_admin, error: error.map(String::from) }
+            Event::OptimizeDone { applied, wanted: 8, needs_admin, restart: false, error: error.map(String::from) }
         };
 
         // At launch everything Optimize can turn on here is already on; one card is blocked.
         let mut state = GeneralState::default();
         state.blocked.insert("winsat-benchmark", "Not on this PC.");
-        state.on.extend(OPTIMIZE_PRESET.into_iter().filter(|id| *id != "winsat-benchmark"));
+        state.on.extend(OPTIMIZE_PRESET.iter().copied().filter(|id| *id != "winsat-benchmark"));
         events.send(Event::General(state)).unwrap();
         step(&mut s, 1);
         assert_eq!(s.optimize_phase, MorphPhase::Success);
@@ -1442,10 +1443,10 @@ mod tests {
     /// The flows the web page relies on, where no worker answers.
     #[test]
     fn sandbox_optimize_sticks_and_reset_restores_everything() {
-        use crate::sys::engine::OPTIMIZE_PRESET;
+        use crate::sys::messages::OPTIMIZE_PRESET;
         let mut s = TearState { now: 1.0, ..TearState::default() };
         s.finish_sandbox_optimize();
-        assert!(s.is_optimize_preset_applied());
+        assert!(s.is_optimize_preset_applied() && s.net_optimized && s.disabled_units.contains("diagtrack"));
         s.optimize_phase = MorphPhase::Success;
         s.toggle_general_tweak("power-plan", true, true);
         s.toggle_defender(true);

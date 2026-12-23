@@ -120,7 +120,21 @@ fn write_value(key: &RegKey, value: &RegOriginalValue) -> Result<(), String> {
             };
             // SAFETY: `k` is open and `name` is null-terminated.
             let rc = unsafe { RegDeleteValueW(k.0, name.as_ptr()) };
-            return if rc == ERROR_SUCCESS || missing(rc) { Ok(()) } else { Err(win_error(&what, rc)) };
+            if rc != ERROR_SUCCESS && !missing(rc) {
+                return Err(win_error(&what, rc));
+            }
+            drop(k);
+            // For a default value the key itself can be the setting, so it goes too once it is empty.
+            if key.name.is_empty()
+                && value_names(key.hive, &key.subkey).is_empty()
+                && subkeys(key.hive, &key.subkey).is_empty()
+            {
+                let sub = wide(&key.subkey);
+                // SAFETY: `sub` is null-terminated and outlives the call.
+                let rc = unsafe { RegDeleteKeyExW(root(key.hive), sub.as_ptr(), KEY_WOW64_64KEY, 0) };
+                return if rc == ERROR_SUCCESS || missing(rc) { Ok(()) } else { Err(win_error(&what, rc)) };
+            }
+            return Ok(());
         }
         RegOriginalValue::Dword(v) => (REG_DWORD, v.to_le_bytes().to_vec()),
         RegOriginalValue::Qword(v) => (REG_QWORD, v.to_le_bytes().to_vec()),

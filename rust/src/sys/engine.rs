@@ -9,7 +9,8 @@ use crate::data::general_tweaks::GENERAL_TWEAKS;
 use crate::sys::admin;
 use crate::sys::backup::{BackupJournal, UserSettings, revert_all_tweaks};
 use crate::sys::cleanup_win;
-pub use crate::sys::messages::{Event, GeneralState, Job, OPTIMIZE_PRESET, ServicesState, UnitNote};
+pub use crate::sys::messages::{Event, GeneralState, Job, ServicesState, UnitNote};
+use crate::sys::messages::{OPTIMIZE_SERVICES, optimize_preset};
 use crate::sys::services_win::{self, ServiceError};
 use crate::sys::startup_win;
 use crate::sys::{live, network_win, tweaks_win};
@@ -18,7 +19,7 @@ use crate::sys::{live, network_win, tweaks_win};
 const ECOQOS_RESCAN: Duration = Duration::from_secs(30);
 
 /// Pause between two cards Optimize turns on, so their switches flip one by one on screen.
-const OPTIMIZE_STEP: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 240 });
+const OPTIMIZE_STEP: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 90 });
 
 pub struct Engine {
     jobs: Sender<Job>,
@@ -239,7 +240,7 @@ impl Worker {
     }
 
     fn report_general(&self) {
-        let mut state = GeneralState::default();
+        let mut state = GeneralState { laptop: tweaks_win::is_laptop(), ..GeneralState::default() };
         for tweak in GENERAL_TWEAKS {
             if tweaks_win::needs_admin(tweak.id) && !self.admin {
                 state.needs_admin.insert(tweak.id);
@@ -367,7 +368,12 @@ impl Worker {
     fn home_optimize(&mut self) {
         // Best effort: System Restore may be off, and every change is journaled anyway.
         let point = if self.admin { admin::create_restore_point("Tear: before Optimize").ok() } else { None };
-        let done = self.turn_on(&OPTIMIZE_PRESET);
+        let ids: Vec<&'static str> = optimize_preset(tweaks_win::is_laptop()).collect();
+        let mut done = self.turn_on(&ids);
+        let more = self.optimize_services().and(self.optimize_network());
+        if let (Event::OptimizeDone { error, .. }, Err(e)) = (&mut done, more) {
+            error.get_or_insert(e);
+        }
         // The Recycle Bin holds the user's own files, so one click on "Run" leaves it alone.
         cleanup_win::run_disk_cleanup(false, false);
         self.report_storage();
@@ -377,10 +383,38 @@ impl Worker {
         self.emit(done);
     }
 
+    /// Without administrator rights the cards already report that, so these two just do nothing.
+    fn optimize_services(&mut self) -> Result<(), String> {
+        if self.require_admin("").is_err() {
+            return Ok(());
+        }
+        let mut result = Ok(());
+        let states = services_win::query_all_service_states();
+        for unit in services_win::units().filter(|u| OPTIMIZE_SERVICES.contains(&u.id)) {
+            // Missing or already disabled (4) is as good as done.
+            if !matches!(states.get(unit.id), Some(Ok(start)) if *start != 4) {
+                continue;
+            }
+            result = result.and(services_win::set_service_disabled(unit.service_name, true, &mut self.journal));
+        }
+        self.report_services();
+        result
+    }
+
+    fn optimize_network(&mut self) -> Result<(), String> {
+        if self.require_admin("").is_err() {
+            return Ok(());
+        }
+        let result = network_win::apply_network_optimizations(&mut self.journal);
+        self.emit(Event::NetOptimized { on: network_win::network_optimized() || (!live() && result.is_ok()) });
+        result
+    }
+
     /// Turns cards on one by one and returns the summary, which is the only place errors go.
     fn turn_on(&mut self, ids: &[&'static str]) -> Event {
         let mut applied = 0;
         let mut needs_admin = false;
+        let mut restart = false;
         let mut error = None;
         let blocked = tweaks_win::blocked_tweaks();
         let preset = ids.iter().copied().filter(|id| !blocked.iter().any(|(b, _)| b == id));
@@ -396,11 +430,12 @@ impl Worker {
             }
             let result = self.set_tweak(id, true);
             applied += usize::from(result.is_ok());
+            restart |= result.is_ok() && GENERAL_TWEAKS.iter().any(|t| t.id == id && t.needs_reboot);
             self.report_tweak(id, result.is_ok(), None);
             error = error.or(result.err());
             std::thread::sleep(OPTIMIZE_STEP);
         }
-        Event::OptimizeDone { applied, wanted, needs_admin, error }
+        Event::OptimizeDone { applied, wanted, needs_admin, restart, error }
     }
 }
 
@@ -408,11 +443,9 @@ impl Worker {
 mod tests {
     use super::*;
 
-    /// Runs the real loop with cards that cannot be applied on any PC.
-    #[test]
-    fn home_optimize_reports_failures_once() {
+    fn worker() -> (Worker, Receiver<Event>) {
         let (event_tx, events) = channel();
-        let mut worker = Worker {
+        let worker = Worker {
             journal: BackupJournal::default(),
             settings: UserSettings::default(),
             events: event_tx,
@@ -420,6 +453,36 @@ mod tests {
             foreign_hkcu: false,
             protected: BTreeSet::new(),
         };
+        (worker, events)
+    }
+
+    /// The whole of Optimize against this PC, where tests may read everything but change nothing.
+    #[test]
+    fn optimize_goes_through_without_errors() {
+        assert!(!live());
+        let (mut worker, _events) = worker();
+        let ids: Vec<&'static str> = optimize_preset(false).collect();
+        let Event::OptimizeDone { applied, wanted, needs_admin, error, .. } = worker.turn_on(&ids) else {
+            panic!("no summary")
+        };
+        println!("optimize_goes_through_without_errors {applied} of {wanted}");
+        assert_eq!((applied, needs_admin, error), (wanted, false, None));
+        assert!(wanted + 5 > ids.len(), "only a few cards may be blocked on one PC");
+        assert_eq!(worker.optimize_services(), Ok(()));
+        // Every other card that needs no particular hardware goes on and off again.
+        for t in GENERAL_TWEAKS.iter().filter(|t| !["nvidia-profile", "nic-interrupts"].contains(&t.id)) {
+            for on in [true, false] {
+                let result = tweaks_win::apply_general_tweak(t.id, on, &mut worker.journal, &mut worker.settings);
+                assert!(result.is_ok() || t.id == "winsat-benchmark", "{} {on}: {result:?}", t.id);
+            }
+        }
+        assert!(worker.journal.registry_originals.is_empty(), "{:?}", worker.journal.registry_originals.keys());
+    }
+
+    /// Runs the real loop with cards that cannot be applied on any PC.
+    #[test]
+    fn home_optimize_reports_failures_once() {
+        let (mut worker, events) = worker();
         let Event::OptimizeDone { applied, wanted, error, .. } = worker.turn_on(&["no-such-card", "nor-this-one"]) else {
             panic!("no summary")
         };

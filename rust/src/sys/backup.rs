@@ -144,6 +144,8 @@ pub struct BackupJournal {
     pub msi_originals: BTreeMap<String, Option<u32>>,
     pub nvidia_backup_path: Option<String>,
     pub hibernation_was_on: Option<bool>,
+    /// The boot entry's `disabledynamictick`: "yes", "no" or "absent".
+    pub dynamic_tick_original: Option<String>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -203,6 +205,7 @@ impl BackupJournal {
             && self.msi_originals.is_empty()
             && self.nvidia_backup_path.is_none()
             && self.hibernation_was_on.is_none()
+            && self.dynamic_tick_original.is_none()
     }
 
     /// Records the current value (first one wins, saved to disk), then writes the new one.
@@ -369,6 +372,9 @@ pub fn revert_all_tweaks(journal: &mut BackupJournal) -> Result<usize, String> {
 
     note(network_win::reset_network(journal), &mut undone);
     note(tweaks_win::revert_hibernation(journal), &mut undone);
+    note(tweaks_win::revert_dynamic_tick(journal), &mut undone);
+    // Before the plain registry pass below, because the adapter has to restart afterwards.
+    note(network_win::set_interrupt_moderation_off(false, journal).map(|()| 0), &mut undone);
     let keys: Vec<RegKey> = journal.registry_originals.keys().filter_map(|k| RegKey::parse(k)).collect();
     for key in keys {
         note(journal.restore_reg(&reg_win::WinReg, &key).map(usize::from), &mut undone);

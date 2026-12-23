@@ -18,7 +18,8 @@ use crate::state::{TearState, dissolve_featured_sweeps, push_featured_sweep};
 use crate::sys::audio::{Audio, SoundCue};
 use crate::sys::backup::UserSettings;
 use crate::sys::cleanup_win::StorageInfo;
-use crate::sys::engine::{Engine, Event, Job, OPTIMIZE_PRESET, UnitNote};
+use crate::sys::engine::{Engine, Event, Job, UnitNote};
+use crate::sys::messages::{OPTIMIZE_SERVICES, optimize_preset};
 use crate::sys::startup_win::StartupEntry;
 use crate::ui::MorphPhase;
 
@@ -110,6 +111,8 @@ pub struct Live {
     pub needs_admin: BTreeSet<&'static str>,
     pub blocked: BTreeMap<&'static str, &'static str>,
     pub notes: BTreeMap<&'static str, &'static str>,
+    /// Optimize skips a few cards on a laptop.
+    pub laptop: bool,
     /// Jobs still queued per card; an older answer must not undo a newer click.
     tweaks_pending: BTreeMap<&'static str, u32>,
 
@@ -174,12 +177,17 @@ impl TearState {
 
     /// What a finished Optimize run leaves behind when there is no worker to report it.
     pub fn finish_sandbox_optimize(&mut self) {
-        for id in OPTIMIZE_PRESET {
+        for id in optimize_preset(false) {
             self.show_tweak(id, true);
         }
+        self.disabled_units.extend(OPTIMIZE_SERVICES);
+        self.net_optimized = true;
+        self.net_optimize_phase = MorphPhase::Success;
         self.bump_general_body();
+        self.bump_services_body();
         self.play_sound(SoundCue::Success);
-        self.toast(format!("{0} of {0} optimizations on", OPTIMIZE_PRESET.len()));
+        let count = optimize_preset(false).count();
+        self.toast(format!("{count} of {count} optimizations on. Restart Windows to finish"));
     }
 
     /// Revert All without a worker: every switch, list and button goes back to where it started.
@@ -477,7 +485,7 @@ impl TearState {
 
     /// Every card Optimize can turn on here is on.
     pub fn is_optimize_preset_applied(&self) -> bool {
-        let mut usable = OPTIMIZE_PRESET.iter().filter(|id| !self.live.blocked.contains_key(*id)).peekable();
+        let mut usable = optimize_preset(self.live.laptop).filter(|id| !self.live.blocked.contains_key(id)).peekable();
         usable.peek().is_some() && usable.all(|id| self.general_enabled.contains(id))
     }
 
@@ -593,6 +601,7 @@ impl TearState {
                 self.live.needs_admin = state.needs_admin;
                 self.live.blocked = state.blocked;
                 self.live.notes = state.notes;
+                self.live.laptop = state.laptop;
                 self.sync_optimize_phase();
                 self.bump_general_body();
             }
@@ -688,7 +697,7 @@ impl TearState {
                     None => self.play_sound(SoundCue::Success),
                 }
             }
-            Event::OptimizeDone { applied, wanted, needs_admin, error } => {
+            Event::OptimizeDone { applied, wanted, needs_admin, restart, error } => {
                 self.optimize_started_at = None;
                 self.optimize_sweep_env = 0.0;
                 let applied_all = self.is_optimize_preset_applied();
@@ -706,6 +715,7 @@ impl TearState {
                         self.offer_admin();
                     }
                     Some(e) => self.fail(format!("{applied} of {wanted} on. {e}")),
+                    None if restart => self.toast(format!("{applied} of {wanted} optimizations on. Restart Windows to finish")),
                     None => self.toast(format!("{applied} of {wanted} optimizations on")),
                 }
             }
@@ -795,7 +805,8 @@ impl TearState {
         self.resolve_switch_pending(&format!("{id}-switch"), on);
         match error {
             Some(e) => self.fail(e),
-            None if GENERAL_TWEAKS.iter().any(|t| t.id == id && t.needs_reboot) => {
+            // Optimize says it once, at the end.
+            None if self.optimize_phase != MorphPhase::Loading && GENERAL_TWEAKS.iter().any(|t| t.id == id && t.needs_reboot) => {
                 self.toast("Restart Windows to finish this change");
             }
             None => {}

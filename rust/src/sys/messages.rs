@@ -7,11 +7,30 @@ use crate::sys::backup::UserSettings;
 use crate::sys::cleanup_win::StorageInfo;
 use crate::sys::startup_win::StartupEntry;
 
-/// Safe, broadly useful cards the Home button turns on.
-pub const OPTIMIZE_PRESET: [&str; 9] = [
-    "game-dvr", "game-mode", "windowed-optimizations", "delivery-optimization", "silent-app-installs",
-    "usb-power-saving", "winsat-benchmark", "ssd-trim", "pcie-aspm",
+/// Cards the Home button turns on. Anything with a warning, anything that lowers security and
+/// anything people notice missing stays a choice of its own on the General tab.
+/// The power plan comes first, so the power settings after it land in the plan that stays.
+pub const OPTIMIZE_PRESET: &[&str] = &[
+    "power-plan", "cpu-energy", "core-parking", "usb-power-saving", "usb3-link-power", "pcie-aspm", "disk-sleep",
+    "win32-priority", "process-count", "game-thread-priority", "game-dvr", "game-mode", "windowed-optimizations",
+    "ssd-trim", "last-access", "startup-delay", "menu-delay", "tcp-ack",
+    "browser-background", "widgets", "delivery-optimization", "silent-app-installs", "winsat-benchmark",
+    "offline-maps", "troubleshooter-scans", "usage-insights", "sqm-telemetry", "feedback-tasks", "etw-autologgers",
+    "windows-telemetry", "windows-ai-tasks", "advertising-id", "activity-history", "tailored-experiences",
+    "typing-data", "voice-activation", "media-tracking", "local-search-box", "system-nudges", "start-menu-ads",
+    "sticky-keys", "update-restarts",
 ];
+
+/// These trade battery life and heat for speed, so Optimize leaves them alone on a laptop.
+const DESKTOP_ONLY: [&str; 3] = ["power-plan", "cpu-energy", "core-parking"];
+
+/// Services Optimize turns off as well: they only report to Microsoft or watch old programs.
+pub const OPTIMIZE_SERVICES: [&str; 2] = ["diagtrack", "pcasvc"];
+
+/// The cards Optimize turns on for this kind of PC.
+pub fn optimize_preset(laptop: bool) -> impl Iterator<Item = &'static str> + Clone {
+    OPTIMIZE_PRESET.iter().copied().filter(move |id| !laptop || !DESKTOP_ONLY.contains(id))
+}
 
 pub enum Job {
     SetTweak { id: &'static str, on: bool },
@@ -47,6 +66,8 @@ pub struct GeneralState {
     pub needs_admin: BTreeSet<&'static str>,
     pub blocked: BTreeMap<&'static str, &'static str>,
     pub notes: BTreeMap<&'static str, &'static str>,
+    /// Runs on a battery at times; see [`optimize_preset`].
+    pub laptop: bool,
 }
 
 pub struct ServicesState {
@@ -70,7 +91,8 @@ pub enum Event {
     Dns { active: Option<DnsPresetId>, error: Option<String> },
     NetOptimized { on: bool },
     NetDone { reset: bool, error: Option<String> },
-    OptimizeDone { applied: usize, wanted: usize, needs_admin: bool, error: Option<String> },
+    /// `restart`: something it turned on only starts working after a restart.
+    OptimizeDone { applied: usize, wanted: usize, needs_admin: bool, restart: bool, error: Option<String> },
     Startup(Vec<StartupEntry>),
     StartupIcon { id: String, width: u32, height: u32, rgba: Vec<u8> },
     StartupChanged { id: String, enabled: bool, error: Option<String> },

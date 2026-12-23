@@ -451,12 +451,26 @@ const MULTIMEDIA: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimed
 const THROTTLING: &str = "NetworkThrottlingIndex";
 /// Driver keywords that let the adapter doze off, and the value that stops it. Only keywords the
 /// driver already has are changed. Checksum and segmentation offloads are deliberately absent.
-const NIC_KEYWORDS: [(&str, &str); 6] = [
+const NIC_KEYWORDS: [(&str, &str); 20] = [
     ("*EEE", "0"),
     ("EnableGreenEthernet", "0"),
     ("AdvancedEEE", "0"),
     ("GigaLite", "0"),
     ("PowerSavingMode", "0"),
+    ("*NicAutoPowerSaver", "0"),
+    ("*SelectiveSuspend", "0"),
+    ("*DeviceSleepOnDisconnect", "0"),
+    ("*EnableDynamicPowerGating", "0"),
+    ("EnableDynamicPowerGating", "0"),
+    ("EnableConnectedPowerGating", "0"),
+    ("AutoPowerSaveModeEnabled", "0"),
+    ("SavePowerNowEnabled", "0"),
+    ("EnableSavePowerNow", "0"),
+    ("EEELinkAdvertisement", "0"),
+    ("EeePhyEnable", "0"),
+    ("PowerDownPll", "0"),
+    ("ULPMode", "0"),
+    ("DMACoalescing", "0"),
     ("*RSS", "1"),
 ];
 
@@ -650,6 +664,86 @@ pub fn apply_network_optimizations(journal: &mut BackupJournal) -> Result<(), St
         restart_adapter(&driver);
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- General cards about the network
+
+const TCP_INTERFACES: &str = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces";
+const ACK: &str = "TcpAckFrequency";
+const MODERATION: &str = "*InterruptModeration";
+
+/// Values called `name` below `parent` that Tear changed, whichever adapter they belong to. The
+/// Network tab's own values live in `network_keys` and are not listed.
+fn changed_values(journal: &BackupJournal, parent: &str, name: &str) -> Vec<RegKey> {
+    journal
+        .registry_originals
+        .keys()
+        .filter(|id| !journal.network_keys.contains(id))
+        .filter_map(|id| RegKey::parse(id))
+        .filter(|k| k.name == name && k.subkey.starts_with(parent))
+        .collect()
+}
+
+/// Acknowledges every TCP packet at once on all adapters. Windows reads this when it starts.
+/// The `TCPNoDelay` value guides pair with it is not read by the Windows 11 network driver.
+pub fn set_instant_ack(on: bool, journal: &mut BackupJournal) -> Result<(), String> {
+    if on {
+        for interface in subkeys(Hive::Hklm, TCP_INTERFACES) {
+            let key = RegKey::new(Hive::Hklm, format!("{TCP_INTERFACES}\\{interface}"), ACK);
+            journal.write_reg(&WinReg, &key, &RegOriginalValue::Dword(1))?;
+        }
+    } else {
+        for key in changed_values(journal, TCP_INTERFACES, ACK) {
+            journal.restore_reg(&WinReg, &key)?;
+        }
+    }
+    Ok(())
+}
+
+/// Looks at the adapter in use, or at any of them while the PC is offline.
+pub fn instant_ack_on() -> bool {
+    let on = |interface: &str| read_dword(Hive::Hklm, &format!("{TCP_INTERFACES}\\{interface}"), ACK) == Some(1);
+    match active_adapter() {
+        Some(adapter) => on(&adapter),
+        None => subkeys(Hive::Hklm, TCP_INTERFACES).iter().any(|i| on(i)),
+    }
+}
+
+pub fn instant_ack_changed(journal: &BackupJournal) -> bool {
+    !changed_values(journal, TCP_INTERFACES, ACK).is_empty()
+}
+
+/// The active adapter's interrupt moderation, or `None` when its driver has no such setting.
+pub fn interrupt_moderation() -> Option<String> {
+    let driver = active_adapter().and_then(|a| driver_key(&a))?;
+    match read_value(Hive::Hklm, &driver, MODERATION).ok()? {
+        RegOriginalValue::String(v) => Some(v),
+        RegOriginalValue::Dword(v) => Some(v.to_string()),
+        _ => None,
+    }
+}
+
+pub fn set_interrupt_moderation_off(off: bool, journal: &mut BackupJournal) -> Result<(), String> {
+    if !off {
+        for key in changed_values(journal, NET_CLASS, MODERATION) {
+            journal.restore_reg(&WinReg, &key)?;
+            restart_adapter(&key.subkey);
+        }
+        return Ok(());
+    }
+    let driver = active_adapter().and_then(|a| driver_key(&a)).ok_or("No active network adapter found")?;
+    let target = match read_value(Hive::Hklm, &driver, MODERATION)? {
+        RegOriginalValue::String(_) => RegOriginalValue::String("0".into()),
+        RegOriginalValue::Dword(_) => RegOriginalValue::Dword(0),
+        _ => return Err("This network adapter's driver does not offer this setting".into()),
+    };
+    journal.write_reg(&WinReg, &RegKey::new(Hive::Hklm, driver.as_str(), MODERATION), &target)?;
+    restart_adapter(&driver);
+    Ok(())
+}
+
+pub fn interrupt_moderation_changed(journal: &BackupJournal) -> bool {
+    !changed_values(journal, NET_CLASS, MODERATION).is_empty()
 }
 
 /// Puts back DNS, TCP and adapter settings. Returns how many things were restored.

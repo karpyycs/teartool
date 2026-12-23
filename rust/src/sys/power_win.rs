@@ -17,10 +17,17 @@ const BEST_PERFORMANCE_OVERLAY: u128 = 0xded574b5_45a0_4f42_8737_46345c09c238;
 pub const SUB_PROCESSOR: u128 = 0x54533251_82be_4824_96c1_47b60b740d00;
 const MIN_PROCESSOR_STATE: u128 = 0x893dee8e_2bef_41e0_89c6_b55d0929964c;
 pub const MIN_UNPARKED_CORES: u128 = 0x0cc5b647_c1df_4637_891a_dec35c318583;
+/// 0 favors speed, 100 favors saving power.
+pub const ENERGY_PREFERENCE: u128 = 0x36687f9e_e3a5_4dbf_b1dc_15eb381c6863;
+pub const SUB_DISK: u128 = 0x0012ee47_9041_4b5d_9b77_535fba8b1442;
+/// Seconds without use before a hard disk spins down; 0 is never.
+pub const DISK_IDLE: u128 = 0x6738e2c4_e8a5_4a42_b16a_e040e769756e;
 pub const SUB_PCIEXPRESS: u128 = 0x501a4d13_42af_4429_9fd1_a8218c268e20;
 pub const LINK_STATE: u128 = 0xee12f906_d277_404b_b6da_e5fa1a576df5;
 pub const SUB_USB: u128 = 0x2a737441_1930_4402_8d77_b2bebba308a3;
 pub const USB_SELECTIVE_SUSPEND: u128 = 0x48e6b7a6_50f5_4782_a5d4_53bb8f07e226;
+
+pub const USB3_LINK_POWER: u128 = 0xd4e98f31_5ffe_4ce1_be31_1b38b384c009;
 
 const PLAN_FILE: &str = "tear_power_plan.pow";
 
@@ -95,6 +102,9 @@ pub fn known_default(setting: u128) -> Option<u32> {
         USB_SELECTIVE_SUSPEND => Some(1),
         LINK_STATE => Some(2),
         MIN_UNPARKED_CORES => Some(5),
+        ENERGY_PREFERENCE => Some(33),
+        DISK_IDLE => Some(1200),
+        USB3_LINK_POWER => Some(2),
         _ => None,
     }
 }
@@ -327,6 +337,8 @@ mod tests {
             ("procthrottlemin", MIN_PROCESSOR_STATE),
             ("sub_pciexpress", SUB_PCIEXPRESS),
             ("aspm", LINK_STATE),
+            ("sub_disk", SUB_DISK),
+            ("diskidle", DISK_IDLE),
         ] {
             let found = aliases
                 .lines()
@@ -348,6 +360,9 @@ mod tests {
             ("usb-power-saving", SUB_USB, USB_SELECTIVE_SUSPEND),
             ("pcie-aspm", SUB_PCIEXPRESS, LINK_STATE),
             ("core-parking", SUB_PROCESSOR, MIN_UNPARKED_CORES),
+            ("cpu-energy", SUB_PROCESSOR, ENERGY_PREFERENCE),
+            ("disk-sleep", SUB_DISK, DISK_IDLE),
+            ("usb3-link-power", SUB_USB, USB3_LINK_POWER),
         ] {
             let value = WinPower.read(&PowerKey { scheme, subgroup, setting });
             let exists = setting_exists_on_pc(subgroup, setting);
