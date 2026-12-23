@@ -657,3 +657,32 @@ pub fn red_warning_icon(size: f32) -> El {
         })
         .child(glyph)
 }
+
+/// `refresh.png` in amber glass. The file is white; its transparency is the light and shade.
+fn png_restart_amber() -> Option<&'static Pixels> {
+    static CACHE: OnceLock<Option<Pixels>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let png = include_bytes!("../assets/icons/refresh.png");
+            let (w, h, mut rgba) = rune::raster_rgba_contain(png, 64, 64, ImageLimits::default()).ok()?;
+            for px in rgba.as_chunks_mut::<4>().0 {
+                *px = [255, 176, 72, (f32::from(px[3]) * 1.3).min(255.0) as u8];
+            }
+            Some(Pixels::from_rgba(w, h, rgba))
+        })
+        .as_ref()
+}
+
+/// Glowing amber arrows on cards that need a restart, the sibling of [`red_warning_icon`].
+pub fn restart_icon(size: f32) -> El {
+    let glow_sz = size * 1.95;
+    el().size(size, size)
+        .shrink_by(0.0)
+        .center()
+        .child(
+            el().size(glow_sz, glow_sz)
+                .absolute((size - glow_sz) * 0.5, (size - glow_sz) * 0.5)
+                .shader(icon_glow_shader(crate::shaders::srgb_u8_f32(245, 158, 11), 0.40)),
+        )
+        .children(png_restart_amber().map(|px| el().size(size, size).pixels_fit(px, SurfaceFit::Fit)))
+}
