@@ -656,53 +656,27 @@ mod tests {
         assert!(visible > (w * h / 4) as usize, "the icon must not be blank");
     }
 
+    /// Runs on any PC, so it judges the scan by share, not by a count only one PC reaches.
     #[test]
     fn real_pc_debloat_scan_finds_apps_and_icons() {
+        use crate::sys::debloat_win::ScanEvent;
         let rx = crate::sys::debloat_win::start_pc_app_scan();
-        let mut desktop_count = 0usize;
-        let mut store_count = 0usize;
-        let mut icon_count = 0usize;
-        let mut samples: Vec<String> = Vec::new();
-        let mut desktop_names: Vec<String> = Vec::new();
-        let mut desktop_icons: Vec<(String, Option<String>)> = Vec::new();
-        let mut icon_ids: Vec<String> = Vec::new();
-        loop {
-            match rx.recv_timeout(std::time::Duration::from_secs(15)) {
-                Ok(event) => match event {
-                    crate::sys::debloat_win::ScanEvent::DesktopApps(list) => {
-                        desktop_count = list.len();
-                        for app in list.iter().take(5) {
-                            samples.push(app.name.clone());
-                        }
-                        for app in list.iter() {
-                            desktop_names.push(app.name.clone());
-                            desktop_icons.push((app.name.clone(), app.icon_source.clone()));
-                        }
-                    }
-                    crate::sys::debloat_win::ScanEvent::StoreApps(list) => {
-                        store_count = list.len();
-                    }
-                    crate::sys::debloat_win::ScanEvent::IconReady { id, width, height, rgba } => {
-                        icon_count += 1;
-                        icon_ids.push(id.clone());
-                        let _ = (&id, width, height, &rgba);
-                    }
-                    crate::sys::debloat_win::ScanEvent::Done => break,
-                },
-                Err(_) => break,
+        let (mut desktop, mut store, mut icons) = (0, 0, 0);
+        while let Ok(event) = rx.recv_timeout(std::time::Duration::from_secs(15)) {
+            match event {
+                ScanEvent::DesktopApps(list) => desktop = list.len(),
+                ScanEvent::StoreApps(list) => store = list.len(),
+                ScanEvent::IconReady { id, width, height, rgba } => {
+                    icons += 1;
+                    assert_eq!(rgba.len(), (width * height * 4) as usize, "{id}");
+                    assert!(rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0), "{id} has a blank icon");
+                }
+                ScanEvent::Done => break,
             }
         }
-        println!(
-            "real_pc_debloat_scan desktop={} store={} icons={} samples={:?}",
-            desktop_count, store_count, icon_count, samples
-        );
-        for check in ["Counter-Strike 2", "Atomic Chat", "Discord", "CMake"] {
-            let installed = desktop_names.iter().any(|n| n == check);
-            let icon_path = desktop_icons.iter().find(|(n, _)| n == check).and_then(|(_, i)| i.clone());
-            println!("real_pc_icon_check name={check} installed={installed} icon={icon_path:?} icons_total={icon_count}");
-        }
-        assert!(desktop_count > 0);
-        assert!(icon_count >= 55);
+        println!("real_pc_debloat_scan desktop={desktop} store={store} icons={icons}");
+        assert!(desktop > 0);
+        assert!(icons * 3 >= desktop, "only {icons} icons for {desktop} desktop apps");
         let urx = crate::sys::debloat_win::start_uninstall_apps(Vec::new());
         while urx.try_recv().is_ok() {}
     }
