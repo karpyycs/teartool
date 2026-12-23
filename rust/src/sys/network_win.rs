@@ -674,7 +674,7 @@ const MODERATION: &str = "*InterruptModeration";
 
 /// Values called `name` below `parent` that Tear changed, whichever adapter they belong to. The
 /// Network tab's own values live in `network_keys` and are not listed.
-fn changed_values(journal: &BackupJournal, parent: &str, name: &str) -> Vec<RegKey> {
+pub fn changed_values(journal: &BackupJournal, parent: &str, name: &str) -> Vec<RegKey> {
     journal
         .registry_originals
         .keys()
@@ -695,6 +695,17 @@ pub fn set_instant_ack(on: bool, journal: &mut BackupJournal) -> Result<(), Stri
     } else {
         for key in changed_values(journal, TCP_INTERFACES, ACK) {
             journal.restore_reg(&WinReg, &key)?;
+        }
+    }
+    Ok(())
+}
+
+/// Back to how Windows ships, for values another tool set.
+pub fn reset_instant_ack(journal: &mut BackupJournal) -> Result<(), String> {
+    for interface in subkeys(Hive::Hklm, TCP_INTERFACES) {
+        let key = RegKey::new(Hive::Hklm, format!("{TCP_INTERFACES}\\{interface}"), ACK);
+        if read_dword(key.hive, &key.subkey, ACK) == Some(1) {
+            journal.write_reg(&WinReg, &key, &RegOriginalValue::Absent)?;
         }
     }
     Ok(())
@@ -731,10 +742,19 @@ pub fn set_interrupt_moderation_off(off: bool, journal: &mut BackupJournal) -> R
         }
         return Ok(());
     }
+    write_interrupt_moderation(0, journal)
+}
+
+/// Every driver that has this setting ships with it on.
+pub fn reset_interrupt_moderation(journal: &mut BackupJournal) -> Result<(), String> {
+    write_interrupt_moderation(1, journal)
+}
+
+fn write_interrupt_moderation(value: u32, journal: &mut BackupJournal) -> Result<(), String> {
     let driver = active_adapter().and_then(|a| driver_key(&a)).ok_or("No active network adapter found")?;
     let target = match read_value(Hive::Hklm, &driver, MODERATION)? {
-        RegOriginalValue::String(_) => RegOriginalValue::String("0".into()),
-        RegOriginalValue::Dword(_) => RegOriginalValue::Dword(0),
+        RegOriginalValue::String(_) => RegOriginalValue::String(value.to_string()),
+        RegOriginalValue::Dword(_) => RegOriginalValue::Dword(value),
         _ => return Err("This network adapter's driver does not offer this setting".into()),
     };
     journal.write_reg(&WinReg, &RegKey::new(Hive::Hklm, driver.as_str(), MODERATION), &target)?;

@@ -61,7 +61,7 @@ pub enum UnitNote {
 #[derive(Default)]
 pub struct GeneralState {
     pub on: BTreeSet<&'static str>,
-    /// On, but not because of Tear, so there is nothing to undo.
+    /// On, but not because of Tear. Turning these off goes back to the Windows default.
     pub already_set: BTreeSet<&'static str>,
     pub needs_admin: BTreeSet<&'static str>,
     pub blocked: BTreeMap<&'static str, &'static str>,

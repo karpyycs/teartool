@@ -428,7 +428,7 @@ fn tweak_card(s: &TearState, spec: &GeneralTweakSpec, enabled: bool) -> El {
     let hint = if let Some(why) = s.live.blocked.get(id) {
         *why
     } else if enabled && s.live.already_set.contains(id) {
-        "Already set by Windows or you"
+        "Already set by Windows or another app"
     } else if let Some(note) = s.live.notes.get(id) {
         *note
     } else {

@@ -218,12 +218,12 @@ impl Worker {
         if tweaks_win::writes_hkcu(id) {
             self.require_own_hkcu()?;
         }
-        if !on && !tweaks_win::changed_by_tear(id, &self.journal) && live() {
-            return Err("This was already set before Tear, so there is nothing to undo".into());
+        if !on {
+            return tweaks_win::turn_off_general_tweak(id, &mut self.journal, &mut self.settings);
         }
-        let result = tweaks_win::apply_general_tweak(id, on, &mut self.journal, &mut self.settings);
+        let result = tweaks_win::apply_general_tweak(id, true, &mut self.journal, &mut self.settings);
         // Half a tweak is worse than none: put back whatever it managed to change.
-        if on && result.is_err() {
+        if result.is_err() {
             let _ = tweaks_win::apply_general_tweak(id, false, &mut self.journal, &mut self.settings);
         }
         result
@@ -302,10 +302,6 @@ impl Worker {
         for (id, disable) in changes {
             let Some(unit) = services_win::units().find(|u| u.id == *id) else { continue };
             if self.protected.contains(id) {
-                continue;
-            }
-            if !disable && !self.journal.service_originals.contains_key(unit.service_name) && live() {
-                error = error.or(Some(format!("{} was already off before Tear", unit.display_name)));
                 continue;
             }
             if let Err(e) = services_win::set_service_disabled(unit.service_name, *disable, &mut self.journal) {
@@ -477,6 +473,13 @@ mod tests {
             }
         }
         assert!(worker.journal.registry_originals.is_empty(), "{:?}", worker.journal.registry_originals.keys());
+        // Turning off what another tool turned on. The cards already on here take the longer way.
+        for t in GENERAL_TWEAKS.iter().filter(|t| t.id != "nvidia-profile") {
+            let result = tweaks_win::turn_off_general_tweak(t.id, &mut worker.journal, &mut worker.settings);
+            let refused = ["ssd-trim", "msi-mode", "memory-integrity"].contains(&t.id);
+            assert!(result.is_ok() || refused, "{}: {result:?}", t.id);
+        }
+        println!("optimize_goes_through_without_errors {} values to reset", worker.journal.registry_originals.len());
     }
 
     /// Runs the real loop with cards that cannot be applied on any PC.

@@ -253,11 +253,25 @@ pub fn disable_task(journal: &mut BackupJournal, task: &str) -> Result<bool, Str
     Ok(true)
 }
 
+/// Turns a task back on that something other than Tear turned off.
+pub fn enable_task(journal: &mut BackupJournal, task: &str) -> Result<(), String> {
+    if task_enabled(task) != Some(false) {
+        return Ok(());
+    }
+    if !journal.task_originals.contains_key(task) {
+        journal.task_originals.insert(task.to_string(), false);
+        journal.save()?;
+    }
+    set_task(task, true)
+}
+
 /// Puts a task back to its recorded state. `false` when Tear never changed it.
 pub fn restore_task(journal: &mut BackupJournal, task: &str) -> Result<bool, String> {
     let Some(&enabled) = journal.task_originals.get(task) else { return Ok(false) };
     if enabled {
         set_task(task, true)?;
+    } else if task_enabled(task) == Some(true) {
+        set_task(task, false)?;
     }
     journal.task_originals.remove(task);
     journal.save()?;

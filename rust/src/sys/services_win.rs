@@ -162,9 +162,37 @@ fn running_instances(name: &str) -> Vec<String> {
 }
 
 /// Disables a service (recording its start type first) or restores the recorded start type.
+/// Start types Windows ships with; everything else in the list starts on demand.
+const STARTS_WITH_WINDOWS: [&str; 12] = [
+    "CDPSvc", "DPS", "DiagTrack", "FontCache", "LanmanServer", "NlaSvc", "OneSyncSvc", "PcaSvc", "Spooler",
+    "SysMain", "WSearch", "WpnService",
+];
+
+fn default_start_type(name: &str) -> u32 {
+    if STARTS_WITH_WINDOWS.contains(&name) { SERVICE_AUTO_START } else { SERVICE_DEMAND_START }
+}
+
+/// Turns a service on: back to how Tear found it, or to the Windows default when it was already
+/// off by then.
+pub fn enable_service(name: &str, journal: &mut BackupJournal) -> Result<(), String> {
+    if journal.service_originals.get(name).is_some_and(|original| *original != SERVICE_DISABLED) {
+        return restore_service(name, journal).map(|_| ());
+    }
+    let fail = |e: ServiceError| e.message(name);
+    let scm = manager(SC_MANAGER_CONNECT).map_err(fail)?;
+    let current = open(&scm, name, SERVICE_QUERY_CONFIG).and_then(|s| start_type(&s)).map_err(fail)?;
+    if current != SERVICE_DISABLED || !live() {
+        return Ok(());
+    }
+    let service = open(&scm, name, SERVICE_CHANGE_CONFIG).map_err(fail)?;
+    journal.service_originals.insert(name.to_string(), current);
+    journal.save()?;
+    change_start_type(&service, default_start_type(name)).map_err(fail)
+}
+
 pub fn set_service_disabled(name: &str, disable: bool, journal: &mut BackupJournal) -> Result<(), String> {
     if !disable {
-        return restore_service(name, journal).map(|_| ());
+        return enable_service(name, journal);
     }
     if is_untouchable(name) {
         return Err(ServiceError::Protected.message(name));
@@ -254,6 +282,13 @@ pub fn set_defender_disabled(disable: bool, journal: &mut BackupJournal) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_services_are_all_listed() {
+        assert!(STARTS_WITH_WINDOWS.iter().all(|name| units().any(|u| u.service_name == *name)));
+        assert_eq!(default_start_type("Spooler"), 2);
+        assert_eq!(default_start_type("PhoneSvc"), 3);
+    }
 
     #[test]
     fn protected_services_are_refused_and_never_listed() {

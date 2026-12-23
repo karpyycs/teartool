@@ -525,6 +525,16 @@ pub const GENERAL_TWEAKS: &[GeneralTweakSpec] = &[
         needs_reboot: false,
     },
     GeneralTweakSpec {
+        id: "nvidia-hdcp",
+        title: "NVIDIA HDCP",
+        icon: GeneralIconKind::Gpu,
+        accent: None,
+        action: CardAction::Switch,
+        warning: Some("Netflix and other protected video may look worse or not play."),
+        description: "Turns off video copy protection on NVIDIA cards, which can cause black flashes.",
+        needs_reboot: true,
+    },
+    GeneralTweakSpec {
         id: "background-mouse",
         title: "Background Mouse Polling",
         icon: GeneralIconKind::Mouse,

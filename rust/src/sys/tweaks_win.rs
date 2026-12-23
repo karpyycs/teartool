@@ -74,6 +74,16 @@ const CURVE_Y: &[u8] = &[
     0, 0, 0xA8, 0, 0, 0, 0, 0, 0, 0, 0xE0, 0, 0, 0, 0, 0,
 ];
 
+/// The curves every Windows account starts with.
+const DEFAULT_CURVE_X: &[u8] = &[
+    0, 0, 0, 0, 0, 0, 0, 0, 0x15, 0x6E, 0, 0, 0, 0, 0, 0, 0, 0x40, 0x01, 0, 0, 0, 0, 0,
+    0x29, 0xDC, 0x03, 0, 0, 0, 0, 0, 0, 0, 0x28, 0, 0, 0, 0, 0,
+];
+const DEFAULT_CURVE_Y: &[u8] = &[
+    0, 0, 0, 0, 0, 0, 0, 0, 0xFD, 0x11, 0x01, 0, 0, 0, 0, 0, 0, 0x24, 0x04, 0, 0, 0, 0, 0,
+    0, 0xFC, 0x12, 0, 0, 0, 0, 0, 0, 0xC0, 0xBB, 0x01, 0, 0, 0, 0,
+];
+
 fn plan(id: &str) -> Plan {
     let reg = |reg| Plan { reg, tasks: &[] };
     match id {
@@ -571,12 +581,43 @@ fn disable_hibernation(journal: &mut BackupJournal) -> Result<(), String> {
 
 pub fn revert_hibernation(journal: &mut BackupJournal) -> Result<usize, String> {
     let Some(was_on) = journal.hibernation_was_on else { return Ok(0) };
-    if was_on {
-        run_hidden("powercfg.exe", &["/hibernate", "on"])?;
+    if was_on != hibernation_on() {
+        run_hidden("powercfg.exe", &["/hibernate", if was_on { "on" } else { "off" }])?;
     }
     journal.hibernation_was_on = None;
     journal.save()?;
     Ok(1)
+}
+
+// ---------------------------------------------------------------------------- NVIDIA HDCP
+
+const GPU_CLASS: &str = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+const HDCP: &str = "RMHdcpKeyglobZero";
+
+/// Driver settings of the NVIDIA cards in this PC.
+fn nvidia_gpus() -> Vec<RegKey> {
+    reg_win::subkeys(Hklm, GPU_CLASS)
+        .into_iter()
+        .map(|k| format!("{GPU_CLASS}\\{k}"))
+        .filter(|k| read_string(Hklm, k, "ProviderName").is_some_and(|p| p.to_uppercase().contains("NVIDIA")))
+        .map(|k| RegKey::new(Hklm, k, HDCP))
+        .collect()
+}
+
+fn write_hdcp(value: &RegOriginalValue, journal: &mut BackupJournal) -> Result<(), String> {
+    nvidia_gpus().iter().try_for_each(|key| journal.write_reg(&WinReg, key, value))
+}
+
+fn restore_hdcp(journal: &mut BackupJournal) -> Result<(), String> {
+    for key in network_win::changed_values(journal, GPU_CLASS, HDCP) {
+        journal.restore_reg(&WinReg, &key)?;
+    }
+    Ok(())
+}
+
+fn hdcp_off() -> bool {
+    let gpus = nvidia_gpus();
+    !gpus.is_empty() && gpus.iter().all(|k| read_dword(Hklm, &k.subkey, HDCP) == Some(1))
 }
 
 // ---------------------------------------------------------------------------- Dynamic tick
@@ -647,10 +688,10 @@ fn keep_power_tweaks(
     let ours: Vec<&str> = POWER_VALUE_TWEAKS
         .into_iter()
         .filter(|id| {
-            let Some((subgroup, setting, _)) = power_value(id) else { return false };
+            let Some((subgroup, setting, target)) = power_value(id) else { return false };
             before.is_some_and(|scheme| {
-                let key = PowerKey { scheme, subgroup, setting }.journal_key();
-                journal.power_value_originals.contains_key(&key)
+                let key = PowerKey { scheme, subgroup, setting };
+                journal.power_value_originals.contains_key(&key.journal_key()) && WinPower.read(&key) == Ok(target)
             })
         })
         .collect();
@@ -694,6 +735,8 @@ pub fn apply_general_tweak(
         ("dynamic-tick", false) => return revert_dynamic_tick(journal).map(|_| ()),
         ("tcp-ack", _) => return network_win::set_instant_ack(enable, journal),
         ("nic-interrupts", _) => return network_win::set_interrupt_moderation_off(enable, journal),
+        ("nvidia-hdcp", true) => return write_hdcp(&RegOriginalValue::Dword(1), journal),
+        ("nvidia-hdcp", false) => return restore_hdcp(journal),
         ("process-count", _) => {
             let key = RegKey::new(Hklm, SPLIT_KEY, SPLIT_VALUE);
             if !enable {
@@ -755,13 +798,150 @@ pub fn apply_general_tweak(
             reg_win::restore_task(journal, task)?;
         }
     }
-    match id {
-        "raw-mouse-input" | "menu-delay" | "key-repeat" | "window-animations" | "transparency" | "file-extensions"
-        | "taskbar-end-task" => refresh_session_settings(),
-        "ssd-trim" => set_trim(read_dword(Hklm, FILESYSTEM, "NtfsDisableDeleteNotify").unwrap_or(0))?,
-        _ => {}
+    if id == "ssd-trim" {
+        set_trim(read_dword(Hklm, FILESYSTEM, "NtfsDisableDeleteNotify").unwrap_or(0))?;
+    }
+    refresh_after(id);
+    Ok(())
+}
+
+/// Shows changes that Windows otherwise only picks up at the next sign-in.
+fn refresh_after(id: &str) {
+    if let "raw-mouse-input" | "menu-delay" | "key-repeat" | "window-animations" | "transparency" | "file-extensions"
+    | "taskbar-end-task" = id
+    {
+        refresh_session_settings();
+    }
+}
+
+/// Turns a card off, whoever turned it on. Tear's own changes go back to what was there before.
+/// If the card is still on after that, another tool or the user did it, and it goes back to how
+/// Windows ships. That is journaled like any other change.
+pub fn turn_off_general_tweak(
+    id: &str,
+    journal: &mut BackupJournal,
+    settings: &mut UserSettings,
+) -> Result<(), String> {
+    apply_general_tweak(id, false, journal, settings)?;
+    if !detect_general_tweak_state(id, settings) {
+        return Ok(());
+    }
+    reset_to_windows_default(id, journal)?;
+    refresh_after(id);
+    if live() && detect_general_tweak_state(id, settings) {
+        return Err("Windows did not accept this change".into());
     }
     Ok(())
+}
+
+fn reset_to_windows_default(id: &str, journal: &mut BackupJournal) -> Result<(), String> {
+    match id {
+        // On is how Windows ships here, and off would do harm.
+        "ssd-trim" => return Err("Windows keeps TRIM on so SSDs stay fast, so Tear leaves it on".into()),
+        "msi-mode" => return Err("Your drivers chose this themselves. Turning it off could break them".into()),
+        "memory-integrity" => {
+            return Err("Turn it back on in Windows Security under Core isolation, which checks your drivers first".into());
+        }
+        "dynamic-tick" => {
+            if journal.dynamic_tick_original.is_none() {
+                journal.dynamic_tick_original = Some("yes".into());
+                journal.save()?;
+            }
+            return run_hidden("bcdedit.exe", &["/deletevalue", "{current}", "disabledynamictick"]);
+        }
+        "tcp-ack" => return network_win::reset_instant_ack(journal),
+        "nic-interrupts" => return network_win::reset_interrupt_moderation(journal),
+        "nvidia-hdcp" => return write_hdcp(&RegOriginalValue::Absent, journal),
+        "process-count" => {
+            return journal.write_reg(
+                &WinReg, &RegKey::new(Hklm, SPLIT_KEY, SPLIT_VALUE), &RegOriginalValue::Dword(0x38_0000),
+            );
+        }
+        "windowed-optimizations" => {
+            let current = read_string(Hkcu, DIRECTX, DIRECTX_VALUE).unwrap_or_default();
+            let next = with_directx_setting(&current, "SwapEffectUpgradeEnable", "0");
+            return journal.write_reg(
+                &WinReg, &RegKey::new(Hkcu, DIRECTX, DIRECTX_VALUE), &RegOriginalValue::String(next),
+            );
+        }
+        // Windows turns the other one off itself once setup is done.
+        "etw-autologgers" => {
+            let key = RegKey::new(Hklm, format!("{AUTOLOGGER}\\{}", AUTOLOGGERS[0]), "Start");
+            return journal.write_reg(&WinReg, &key, &RegOriginalValue::Dword(1));
+        }
+        _ => {}
+    }
+    if let Some((subgroup, setting, _)) = power_value(id) {
+        let scheme = power_win::active_scheme().ok_or("The active power plan could not be read")?;
+        let default = power_win::known_default(setting).ok_or("The Windows default for this is not known")?;
+        return journal.write_power(&WinPower, &PowerKey { scheme, subgroup, setting }, default);
+    }
+    let p = plan(id);
+    let mut result = Ok(());
+    for (hive, subkey, name, wanted) in p.reg {
+        let Some(default) = windows_default(subkey, name) else { continue };
+        // Values that are not part of the tweak right now are none of its business. Game Mode is
+        // on without any value, so there the "off" has to be written.
+        let found = read_value(*hive, subkey, name)?;
+        if id == "game-mode" || has_effect(name, &wanted.to_reg(), &found) {
+            result = result.and(journal.write_reg(&WinReg, &RegKey::new(*hive, *subkey, *name), &default));
+        }
+    }
+    for task in p.tasks {
+        result = result.and(reg_win::enable_task(journal, task));
+    }
+    if id == "hibernation" && !hibernation_on() {
+        if journal.hibernation_was_on.is_none() {
+            journal.hibernation_was_on = Some(false);
+            journal.save()?;
+        }
+        result = result.and(run_hidden("powercfg.exe", &["/hibernate", "on"]));
+    }
+    result
+}
+
+/// What a value from [`plan`] is on a fresh Windows 11, where the tweak it belongs to is off.
+/// `None` for the ones a fresh Windows already has the same way.
+fn windows_default(subkey: &str, name: &str) -> Option<RegOriginalValue> {
+    use RegOriginalValue::{Absent, Binary, Dword};
+    let text = |s: &str| RegOriginalValue::String(s.into());
+    // Policies are never set on a fresh Windows.
+    if subkey.to_lowercase().contains(r"\policies\") {
+        return Some(Absent);
+    }
+    Some(match name {
+        "Win32PrioritySeparation" => Dword(2),
+        "Scheduling Category" => text("Medium"),
+        "Priority" => Dword(2),
+        "NtfsDisableLastAccessUpdate" => Dword(0x8000_0000),
+        // The file system and Game Mode switches, and choices Windows stores as plain on or off.
+        "AutoGameModeEnabled" | "AllowAutoGameMode" | "LongPathsEnabled" | "GlobalUserDisabled" | "TaskbarEndTask"
+        | "GameDVR_FSEBehaviorMode" | "GameDVR_HonorUserFSEBehaviorMode" | "GameDVR_DXGIHonorFSEWindowsCompatible"
+        | "RestrictImplicitInkCollection" | "RestrictImplicitTextCollection" => Dword(0),
+        "HwSchMode" => Dword(1),
+        "HiberbootEnabled" | "UsageTracking" | "ScoobeSystemSettingEnabled" | "CdpSessionUserAuthzPolicy"
+        | "RomeSdkChannelUserAuthzPolicy" | "IsDynamicSearchBoxEnabled" | "IsAADCloudSearchEnabled"
+        | "IsMSACloudSearchEnabled" | "AgentActivationEnabled" | "GameDVR_Enabled" | "AppCaptureEnabled"
+        | "AutoUpdateEnabled" | "Enabled" | "TailoredExperiencesWithDiagnosticDataEnabled" | "HarvestContacts"
+        | "AcceptedPrivacyPolicy" | "HasAccepted" | "fAllowToGetHelp" | "Start_IrisRecommendations"
+        | "Start_AccountNotifications" | "ShowSyncProviderNotifications" | "TaskbarAnimations" | "EnableTransparency"
+        | "HideFileExt" => Dword(1),
+        _ if subkey == CDM => Dword(1),
+        "Value" => text("Allow"),
+        "MenuShowDelay" => text("400"),
+        "MinAnimate" | "KeyboardDelay" | "MouseSpeed" => text("1"),
+        "MouseThreshold1" => text("6"),
+        "MouseThreshold2" => text("10"),
+        "SmoothMouseXCurve" => Binary(DEFAULT_CURVE_X.to_vec()),
+        "SmoothMouseYCurve" => Binary(DEFAULT_CURVE_Y.to_vec()),
+        "Flags" if subkey.ends_with("StickyKeys") => text("510"),
+        "Flags" if subkey.ends_with("ToggleKeys") => text("62"),
+        "Flags" => text("126"),
+        "MouseSensitivity" | "KeyboardSpeed" | "NearShareChannelUserAuthzPolicy" | "HistoricalCaptureEnabled"
+        | "AgentActivationOnLockScreenEnabled" | "GameDVR_EFSEFeatureFlags" | "NtfsDisableDeleteNotify"
+        | "RefsDisableDeleteNotification" => return None,
+        _ => Absent,
+    })
 }
 
 /// How many of a card's registry values, from the top of its plan, decide whether it counts as
@@ -770,10 +950,10 @@ fn deciding_values(id: &str) -> usize {
     match id {
         "cloud-sync" | "feedback-tasks" | "media-tracking" | "local-search-box" | "cloud-search"
         | "windows-telemetry" | "usage-insights" | "voice-activation" | "windows-updates" | "disable-mpo"
-        | "game-thread-priority" | "fullscreen-optimizations" | "background-apps" | "startup-delay" | "advertising-id"
+        | "game-thread-priority" | "background-apps" | "startup-delay" | "advertising-id"
         | "tailored-experiences" | "typing-data" | "start-menu-ads" | "window-animations" => 1,
         "game-dvr" | "background-mouse" | "browser-background" | "activity-history" => 2,
-        "raw-mouse-input" | "silent-app-installs" => 3,
+        "raw-mouse-input" | "silent-app-installs" | "fullscreen-optimizations" => 3,
         _ => usize::MAX,
     }
 }
@@ -819,6 +999,7 @@ pub fn detect_general_tweak_state(id: &str, settings: &UserSettings) -> bool {
         "dynamic-tick" => return dynamic_tick_setting().as_deref() == Some("yes"),
         "tcp-ack" => return network_win::instant_ack_on(),
         "nic-interrupts" => return network_win::interrupt_moderation().as_deref() == Some("0"),
+        "nvidia-hdcp" => return hdcp_off(),
         "windowed-optimizations" => return windowed_optimizations_on(),
         "msi-mode" => {
             let devices = msi_devices();
@@ -878,6 +1059,7 @@ pub fn changed_by_tear(id: &str, journal: &BackupJournal) -> bool {
         "dynamic-tick" => return journal.dynamic_tick_original.is_some(),
         "tcp-ack" => return network_win::instant_ack_changed(journal),
         "nic-interrupts" => return network_win::interrupt_moderation_changed(journal),
+        "nvidia-hdcp" => return !network_win::changed_values(journal, GPU_CLASS, HDCP).is_empty(),
         "process-count" => return has(Hklm, SPLIT_KEY, SPLIT_VALUE),
         "windowed-optimizations" => return has(Hkcu, DIRECTX, DIRECTX_VALUE),
         "etw-autologgers" => {
@@ -908,6 +1090,9 @@ pub fn blocked_tweaks() -> Vec<(&'static str, &'static str)> {
     }
     if network_win::active_adapter().is_some() && network_win::interrupt_moderation().is_none() {
         out.push(("nic-interrupts", "This network adapter's driver does not offer this setting."));
+    }
+    if nvidia_gpus().is_empty() {
+        out.push(("nvidia-hdcp", "This PC has no NVIDIA graphics card."));
     }
     if winsat_missing() {
         out.push(("winsat-benchmark", "This Windows version no longer has this benchmark, so there is nothing to turn off."));
@@ -966,11 +1151,12 @@ mod tests {
 
     #[test]
     fn every_general_card_is_wired_and_safe() {
-        const SPECIAL: [&str; 10] = [
+        const SPECIAL: [&str; 11] = [
             "power-plan", "nvidia-profile", "process-count", "windowed-optimizations",
             "etw-autologgers", "background-ecoqos", "msi-mode", "dynamic-tick", "tcp-ack", "nic-interrupts",
+            "nvidia-hdcp",
         ];
-        assert_eq!(GENERAL_TWEAKS.len(), 79);
+        assert_eq!(GENERAL_TWEAKS.len(), 80);
         for (i, t) in GENERAL_TWEAKS.iter().enumerate() {
             assert!(GENERAL_TWEAKS[..i].iter().all(|o| o.id != t.id && o.title != t.title), "{} is there twice", t.id);
             let p = plan(t.id);
@@ -1003,6 +1189,29 @@ mod tests {
         for id in OPTIMIZE_SERVICES {
             assert!(crate::sys::services_win::units().any(|u| u.id == id), "{id}");
             assert!(crate::data::services::service_warning(id).is_none(), "{id}");
+        }
+    }
+
+    /// The Windows defaults must really turn a card off, or its switch would snap back.
+    #[test]
+    fn windows_defaults_turn_every_card_off() {
+        for t in GENERAL_TWEAKS.iter().filter(|t| !["ssd-trim", "memory-integrity"].contains(&t.id)) {
+            let p = plan(t.id);
+            if p.reg.is_empty() {
+                continue;
+            }
+            let deciding = &p.reg[..p.reg.len().min(deciding_values(t.id))];
+            let off = deciding.iter().any(|(_, subkey, name, wanted)| {
+                windows_default(subkey, name).is_some_and(|d| !has_effect(name, &wanted.to_reg(), &d))
+            });
+            assert!(off, "{} would stay on", t.id);
+            for (_, subkey, name, wanted) in p.reg {
+                assert_ne!(windows_default(subkey, name), Some(wanted.to_reg()), "{}: {name} is the tweak itself", t.id);
+            }
+        }
+        for id in POWER_VALUE_TWEAKS {
+            let (_, setting, target) = power_value(id).unwrap();
+            assert!(power_win::known_default(setting).is_some_and(|d| d != target), "{id}");
         }
     }
 
