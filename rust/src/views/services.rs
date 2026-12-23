@@ -16,7 +16,7 @@ use crate::sys::engine::UnitNote;
 use crate::theme;
 use crate::ui::MorphPhase;
 use crate::ui::{
-    frosted_icon_button, frosted_search_bar, glass_hover_rim, glass_rim_overlay, morph_button,
+    frosted_icon_button, frosted_search_bar, glass_hover_rim, glass_rim_overlay,
     morph_button_noblur, tear_card,
     tear_checkbox, tear_switch,
 };
@@ -356,33 +356,15 @@ pub fn services_view(s: &TearState) -> El {
 
     if !show_defender && visible_categories.is_empty() {
         content = content.child(
-            tear_card(s, "services-empty")
+            el().key("services-empty")
                 .w_full()
-                .py(44.0)
-                .px(20.0)
-                .gap(10.0)
+                .py(28.0)
                 .center()
                 .child(
                     text("No services matching the current filter.")
-                        .font(theme::FONT_CONTROL)
-                        .color(theme::TEXT_DIM),
-                )
-                .child(morph_button(
-                    "services-clear-filter",
-                    "Reset filter",
-                    None,
-                    false,
-                    28.0,
-                    false,
-                    None,
-                    MorphPhase::Idle,
-                    |st, _| {
-                        st.services_query.clear();
-                        st.services_filter = ServicesFilterOption::All;
-                    },
-                    glass_hover_rim(s, "services-clear-filter"),
-                            None,
-                )),
+                        .font(theme::FONT_BODY)
+                        .color(theme::TEXT_SUBTLE),
+                ),
         );
     }
 

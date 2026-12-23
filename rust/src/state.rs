@@ -1210,6 +1210,7 @@ impl TearState {
             if ids.is_empty() {
                 return;
             }
+            self.play_sound(if disabled { SoundCue::SwitchOn } else { SoundCue::SwitchOff });
             for g in subs {
                 let k = format!("service-switch-{}", g.id);
                 let checked = self.service_group_state(g).0 == SubgroupState::Disabled;
@@ -1225,7 +1226,11 @@ impl TearState {
     /// Applies one click to every unit it can change, moving all affected switches together.
     fn set_units(&mut self, units: Vec<&'static WindowsServiceUnit>, disabled: bool) {
         let before = self.service_switch_roster();
-        for id in self.queue_services(units, disabled) {
+        let ids = self.queue_services(units, disabled);
+        if !ids.is_empty() {
+            self.play_sound(if disabled { SoundCue::SwitchOn } else { SoundCue::SwitchOff });
+        }
+        for id in ids {
             if disabled {
                 self.disabled_units.insert(id);
             } else {
